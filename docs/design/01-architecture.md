@@ -6,19 +6,19 @@ Spring Boot가 업무 규칙을 소유한다. Flutter와 Next.js는 그 API의 �
 
 ## 도메인
 
-시간은 `Asia/Seoul`이다. 식별자는 UUID다. 개인 실명과 전화는 MVP에 없다. 랭킹과 로그는 닉네임만 쓴다.
+시간은 `Asia/Seoul`이다. 식별자는 UUID다. 전화는 수집하지 않는다. 랭킹과 로그는 닉네임만 쓴다. 실명은 1365 인정에 동의한 사용자만, 닉네임과 따로 저장한다.
 
 ### 역할
 
-`User.role`은 다음 셋 중 하나다.
+역할은 한 컬럼으로 배타적이지 않다. 시민 기능은 모든 계정이 가진다. 기관 권한은 멤버십이다. 운영 권한은 계정 플래그다.
 
-| 역할 | 의미 |
+| 권한 | 판별 |
 | --- | --- |
-| `USER` | 시민. 퀘스트에 참여한다. |
-| `INSTITUTION_ADMIN` | 한 기관의 담당자. 퀘스트, 명단, 승인, 내보내기를 한다. |
-| `OPERATOR` | 플랫폼 운영자. 기관 가입 승인, 신고, 정지, 공지를 한다. |
+| 시민 | 로그인 계정. 퀘스트에 참여한다 |
+| 기관 관리자 | `institution_members.memberRole = ADMIN`인 기관마다 |
+| 운영자 | `users.operator = true`. 기관 가입 승인, 신고, 정지, 공지 |
 
-`OPERATOR`는 다른 역할과 겹치지 않는다. `INSTITUTION_ADMIN`은 `institution_members`로 소속 기관이 정해진다. 소속 없는 관리자 계정은 API가 거절한다.
+한 계정이 시민이면서 여러 기관의 관리자일 수 있다. 관리 대상 기관은 요청의 `institutionId`와 멤버십으로 정한다. JWT에 기관을 하나만 넣지 않는다.
 
 ### User
 
@@ -26,12 +26,21 @@ Spring Boot가 업무 규칙을 소유한다. Flutter와 Next.js는 그 API의 �
 | --- | --- |
 | id | PK |
 | nickname | 표시 이름. 랭킹에 나오는 유일한 이름 |
-| role | `USER`, `INSTITUTION_ADMIN`, `OPERATOR` |
-| under14 | 14세 미만이면 true |
-| guardianConsentAt | 보호자 동의 시각. 미만이면 참여 전에 값이 있어야 한다 |
-| neighborhoodId | 동네. 랭킹의 동네 구간에 쓴다 |
+| operator | 플랫폼 운영자이면 true |
+| birthYear | 출생 연도. 사용자가 입력한다 |
+| neighborhoodId | 사용자가 고른 동네. GPS로 정하지 않는다 |
 | status | `ACTIVE`, `SUSPENDED` |
 | createdAt | |
+
+14세 미만은 저장하지 않는다. 서울 기준 올해에서 `birthYear`를 뺀 값이 14 미만이면 파생된다. 그 계정이 참여하려면 `guardian_consents` 한 건이 있어야 한다.
+
+| 동의 필드 | 설명 |
+| --- | --- |
+| userId | 동의 대상 계정 |
+| guardianName | 동의한 사람 |
+| consentedAt | 언제 |
+| method | 방법. MVP는 `IN_APP` |
+| recordedByUserId | 서버에 기록을 남긴 계정 |
 
 소셜 계정은 `user_identities(userId, provider, providerUserId)`다. provider는 `KAKAO`, `APPLE`, `GOOGLE`. MVP는 인터페이스 뒤의 스텁이다.
 
@@ -52,7 +61,7 @@ PASS 본인확인은 `IdentityVerification` 인터페이스만 둔다. 구현은
 
 ### InstitutionMember
 
-기관 명단이다. 랭킹의 학교·기관 구간은 이 소속을 쓴다.
+기관 명단이다. 한 사용자의 `ADMIN` 행은 여러 기관에 있을 수 있다.
 
 | 필드 | 설명 |
 | --- | --- |
@@ -60,7 +69,7 @@ PASS 본인확인은 `IdentityVerification` 인터페이스만 둔다. 구현은
 | memberRole | `ADMIN` 또는 `ROSTER` |
 | nicknameSnapshot | 명단 표시용. 실명 아님 |
 
-`ADMIN` 행의 사용자는 `INSTITUTION_ADMIN`이다. `ROSTER`는 `USER`다. 담당자가 명단을 관리하는 API는 웹만 연다.
+`ADMIN`이면 그 기관의 퀘스트, 명단, 승인, 내보내기를 한다. `ROSTER`는 명단 구성원이다. 명단 API는 웹만 연다. 기관 랭킹 점수는 명단이 아니라 그 기관이 승인한 참여 건수다.
 
 ### Quest
 
@@ -104,15 +113,15 @@ accepted → in_progress → submitted → approved
 | `approved` | 기관이 승인했다. 인정 시간이 확정된다. 랭킹에 센다 |
 | `rejected` | 기관이 거절했다. 랭킹에 세지 않는다 |
 
-일시정지는 상태가 아니다. `in_progress`에서만 `paused`를 켜고 끈다.
+일시정지는 상태가 아니다. `in_progress`에서만 `paused`를 켜고 끈다. 보류도 상태가 아니다. `submitted`인 참여에 메모만 남긴다.
 
 승인 기록은 참여 행에 있다. 별도 승인 테이블은 두지 않는다. 결정은 하나고, 상태를 두 곳에 두면 어긋난다.
 
 | 승인 필드 | 설명 |
 | --- | --- |
-| reviewerId | 승인한 `INSTITUTION_ADMIN` |
+| reviewerId | 승인한 기관 관리자 |
 | reviewedAt | |
-| reviewNote | 거절 또는 메모 |
+| reviewNote | 거절 사유, 또는 보류 메모. 보류여도 상태는 `submitted` |
 | creditedHours | 인정 시간. 승인일 때만 값 |
 | activeSeconds, distanceMeters | 제출 시점의 활동량 |
 | flags | 서버가 붙인 증빙 플래그 코드 목록 |
@@ -149,11 +158,13 @@ accepted → in_progress → submitted → approved
 | 표시 | 닉네임만. 상위 3명은 초록 등수. 왕관과 메달은 없다 |
 | 내 순위 | 응답에 `me.rank`, `me.percentile`, `me.count` |
 
-동네 점수는 그 동네 사용자들의 승인 건수 합이다. 기관 점수는 그 기관 명단 사용자들의 승인 건수 합이다.
+동네 점수는 그 동네를 고른 사용자들의 승인 건수 합이다. 기관 점수는 그 기관이 `approved`로 둔 참여만 센다. 명단 사용자가 다른 기관에서 받은 승인은 넣지 않는다.
 
 ### 운영 객체
 
-`reports`: 신고자, 대상 종류(`USER`, `QUEST`, `PARTICIPATION`), 대상 id, 사유, `OPEN` 또는 `CLOSED`.
+`reports`: 신고자, 대상 종류(`USER`, `QUEST`, `PARTICIPATION`), 대상 id, 사유, `OPEN` 또는 `CLOSED`. 사진만 대상으로 한 신고는 없다.
+
+`recognition_names`: 1365 인정에 동의한 계정만. `userId`, `realName`, `optedInAt`. 닉네임 수정과 다른 입력이다. 동의하지 않으면 행이 없다.
 
 `notices`: 제목, 본문, `publishedAt`. 보상과 정산 테이블은 없다.
 
@@ -174,15 +185,16 @@ erDiagram
   participations ||--o{ track_points : records
   participations ||--o{ check_ins : records
   participations ||--o{ photos : records
+  users ||--o{ guardian_consents : records
+  users ||--o| recognition_names : opts_in
   users ||--o{ reports : files
   users ||--o{ notices : publishes
 
   users {
     uuid id PK
     string nickname
-    string role
-    bool under14
-    timestamptz guardian_consent_at
+    int birth_year
+    bool operator
     uuid neighborhood_id FK
     string status
   }
@@ -225,10 +237,12 @@ erDiagram
 
 | 메서드 | 경로 | 목적 | 호출자 |
 | --- | --- | --- | --- |
-| POST | `/api/auth/social` | 소셜 토큰을 우리 JWT로 바꾼다. 없으면 `USER`를 만든다 | 공개 |
-| POST | `/api/auth/institution` | 기관 담당자 JWT를 발급한다 | 공개, 결과는 `INSTITUTION_ADMIN` |
-| GET | `/api/me` | 프로필 | 로그인 |
-| PATCH | `/api/me` | 닉네임, 동네, 보호자 동의 | `USER`, `INSTITUTION_ADMIN` |
+| POST | `/api/auth/social` | 소셜 토큰을 우리 JWT로 바꾼다. 없으면 계정을 만든다 | 공개 |
+| POST | `/api/auth/institution` | 기관 업무용 로그인. `ADMIN` 멤버십이 하나 이상이어야 한다 | 공개 |
+| GET | `/api/me` | 프로필. 파생된 14세 미만 여부 포함 | 로그인 |
+| PATCH | `/api/me` | 닉네임, 출생 연도, 고른 동네 | 로그인 |
+| PUT | `/api/me/recognition-name` | 1365용 실명 동의 저장 또는 철회 | 로그인 |
+| POST | `/api/me/guardian-consent` | 보호자 동의 기록. 누가, 언제, 방법 | 로그인 |
 
 ### 퀘스트
 
@@ -236,8 +250,8 @@ erDiagram
 | --- | --- | --- | --- |
 | GET | `/api/quests` | 근처의 열린 퀘스트 | `USER` |
 | GET | `/api/quests/{id}` | 상세 | 로그인 |
-| GET | `/api/institutions/{id}/quests` | 우리 기관 퀘스트 | `INSTITUTION_ADMIN` |
-| POST | `/api/institutions/{id}/quests` | 등록 | `INSTITUTION_ADMIN`, 기관 `ACTIVE` |
+| GET | `/api/institutions/{id}/quests` | 그 기관 퀘스트 | 그 기관 `ADMIN` |
+| POST | `/api/institutions/{id}/quests` | 등록 | 그 기관 `ADMIN`, 기관 `ACTIVE` |
 | PATCH | `/api/quests/{id}` | 수정 | 그 기관 관리자 |
 | POST | `/api/quests/{id}/close` | 모집 마감 | 그 기관 관리자 |
 
@@ -254,26 +268,27 @@ erDiagram
 | POST | `/api/participations/{id}/submit` | `submitted` | 본인 |
 | GET | `/api/me/participations` | 내 기록 | `USER` |
 
-14세 미만이고 `guardianConsentAt`이 없으면 수락은 403이다.
+출생 연도로 14세 미만이고 보호자 동의 기록이 없으면 수락은 403이다.
 
 ### 승인과 내보내기
 
 | 메서드 | 경로 | 목적 | 호출자 |
 | --- | --- | --- | --- |
-| GET | `/api/institutions/{id}/participations` | 검토 목록 | 그 기관 관리자 |
-| POST | `/api/participations/{id}/approve` | 승인, 인정 시간 확정 | 그 기관 관리자 |
-| POST | `/api/participations/{id}/reject` | 거절 | 그 기관 관리자 |
-| GET | `/api/institutions/{id}/exports` | 승인분 CSV 또는 Excel | 그 기관 관리자. 본체는 웹 |
+| GET | `/api/institutions/{id}/participations` | 검토 목록. 인정 시간 초안 포함 | 그 기관 `ADMIN` |
+| POST | `/api/participations/{id}/approve` | 인정 시간 확정. 웹만 | 웹, 그 기관 `ADMIN` |
+| POST | `/api/participations/{id}/hold` | `submitted` 유지, 메모만 | 웹, 그 기관 `ADMIN` |
+| POST | `/api/participations/{id}/reject` | 거절. 웹만 | 웹, 그 기관 `ADMIN` |
+| GET | `/api/institutions/{id}/exports` | 승인분 CSV 또는 Excel. 웹만 | 웹, 그 기관 `ADMIN` |
 
-쿼리 `format=csv|xlsx`. PDF는 이 단위의 API에 넣지 않는다. 화면의 PDF는 미해결 항목이다.
+쿼리 `format=csv|xlsx`. PDF는 만들지 않는다. 실명은 `recognition_names`가 있는 행만 넣고, 나머지는 닉네임도 실명 칸에 넣지 않는다. Flutter는 인정 시간을 읽기만 한다.
 
 ### 명단. 웹
 
 | 메서드 | 경로 | 목적 | 호출자 |
 | --- | --- | --- | --- |
-| GET | `/api/institutions/{id}/members` | 명단 | 웹, 그 기관 관리자 |
-| POST | `/api/institutions/{id}/members` | 닉네임으로 명단 추가 | 웹, 그 기관 관리자 |
-| DELETE | `/api/institutions/{id}/members/{userId}` | 명단 제거 | 웹, 그 기관 관리자 |
+| GET | `/api/institutions/{id}/members` | 명단 | 웹, 그 기관 `ADMIN` |
+| POST | `/api/institutions/{id}/members` | 닉네임으로 명단 추가 | 웹, 그 기관 `ADMIN` |
+| DELETE | `/api/institutions/{id}/members/{userId}` | 명단 제거 | 웹, 그 기관 `ADMIN` |
 
 ### 랭킹
 
@@ -314,7 +329,7 @@ kr.dongnequest
   config
 ```
 
-`participation` 전이는 한 타입의 메서드만 호출한다. 컨트롤러는 역할을 검사하고 그 메서드를 호출한다.
+`participation` 전이는 한 타입의 메서드만 호출한다. 컨트롤러는 `ADMIN` 멤버십과 `operator`를 검사하고 그 메서드를 호출한다.
 
 `web/`은 Next.js 한 앱이다. 영역은 라우트 그룹으로 나눈다. `app/(institution)`, `app/(operator)`.
 
@@ -349,7 +364,7 @@ Flutter 기관 화면은 현장용으로 얕게 둔다. 명단, 가입 승인, �
 | 진행 | start, pause, track, check-ins, photos, submit |
 | 내 기록 | `GET /api/me/participations` |
 | 랭킹 | `GET /api/rankings`. 헤더의 지키미는 앱 에셋 |
-| 기관 현장 화면 | 퀘스트 조회와 승인, 거절만 |
+| 기관 현장 화면 | 퀘스트 조회와 인정 시간 읽기. 확정은 웹 |
 
 ## 웹 페이지
 
@@ -363,7 +378,7 @@ Flutter 기관 화면은 현장용으로 얕게 둔다. 명단, 가입 승인, �
 | `/institution/quests/new` | 등록 |
 | `/institution/quests/[id]` | 수정, 마감 |
 | `/institution/reviews` | 증빙 목록 |
-| `/institution/reviews/[id]` | 경로와 사진을 보고 승인 또는 거절 |
+| `/institution/reviews/[id]` | 경로와 사진을 보고 승인, 보류 메모, 또는 거절. 인정 시간 확정 |
 | `/institution/roster` | 명단 |
 | `/institution/exports` | 승인분 CSV, Excel |
 
@@ -378,15 +393,15 @@ Flutter 기관 화면은 현장용으로 얕게 둔다. 명단, 가입 승인, �
 
 `/login`은 공통이다. 보상과 정산 페이지는 만들지 않는다.
 
-## James에게 물어볼 것
+## Decisions (2026-11-28)
 
-1. 한 계정이 `USER`이면서 어느 기관의 `INSTITUTION_ADMIN`일 수 있는가. 지금 모델은 역할을 하나로 고정했다.
-2. 한 관리자가 여러 기관을 맡을 수 있는가.
-3. 화면의 보류는 `submitted`에 메모만 남기는 것으로 충분한가. 별도 상태는 없다.
-4. 14세 미만은 사용자가 직접 고르는가, 생년이 있는가. 동의의 증빙을 어디에 남기는가.
-5. 동네는 사용자가 고르는가, 기관 소재지인가.
-6. 기관 랭킹은 그 기관이 승인한 참여만 세는가, 명단 사용자가 다른 기관에서 승인받은 건수도 세는가. 지금은 후자다.
-7. 1365에 적을 실명을 앱이 수집하는가. 지금은 닉네임만 내보낸다.
-8. 내보내기 PDF를 MVP에 포함하는가. API는 CSV와 Excel만 둔다.
-9. Flutter 현장 승인에서 인정 시간을 보여 주고 확정까지 하는가, 웹으로 넘기는가.
-10. 신고 대상에 사진만 따로 둘 필요가 있는가.
+1. 한 계정은 시민이면서 기관 관리자일 수 있다. 역할 컬럼은 없고, 기관 권한은 `ADMIN` 멤버십이다.
+2. 한 관리자는 여러 기관을 맡는다. 기관마다 멤버십 행이 있다.
+3. 보류는 `submitted`에 메모만 남긴다. 상태는 추가하지 않는다.
+4. 출생 연도를 받고 14세 미만은 그 값에서 계산한다. 보호자 동의는 누가, 언제, 방법으로 서버에 남긴다.
+5. 동네는 사용자가 고른다.
+6. 기관 랭킹은 그 기관이 승인한 참여만 센다.
+7. 실명은 1365 인정에 동의한 사람만, 닉네임과 따로 받는다. 내보내기의 실명 칸은 그 사용자만 채운다.
+8. MVP 내보내기는 CSV와 Excel이다. PDF는 없다.
+9. Flutter는 인정 시간을 읽기만 한다. 확정은 웹이다.
+10. 사진만 대상으로 한 신고는 없다.
